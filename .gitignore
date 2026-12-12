@@ -1,0 +1,21 @@
+# Python virtual environments
+.venv/
+venv/
+Include/
+Lib/
+Scripts/
+pyvenv.cfg
+
+# Python bytecode and tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets and runtime files created by setup_pi.sh
+.env
+error.log
+
+# Local cache (normally lives in ~/.cache, but just in case)
+itch_sales.json

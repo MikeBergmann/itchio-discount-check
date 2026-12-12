@@ -39,6 +39,25 @@ Example output:
       [My Collection] https://someone.itch.io/some-game
 ```
 
+## Email on a Raspberry Pi
+
+`setup_pi.sh` sets up a twice-weekly email (Monday and Thursday, 08:00) on a Raspberry Pi or other Debian-based machine.
+
+```
+bash setup_pi.sh
+```
+
+Run it as a normal user (it uses `sudo` for `apt`). It asks for the recipient address, SMTP details and your itch.io API key.
+
+Notes:
+
+- For Gmail use an app password, not your normal password. Port 587 (STARTTLS) is the default; 465 is also supported.
+- The SMTP password is stored in plain text in `~/.msmtprc` (permissions `600`).
+- No email is sent when nothing is on sale.
+- Errors from `discount.py` go to `error.log`, `msmtp` logs to `~/.msmtp.log`.
+- To change the schedule, edit the cron entry with `crontab -e`.
+- To test, run `./run.sh` once. The first run takes a while because of the delay between requests.
+
 ## Notes
 
 - Results are cached for an hour in `~/.cache/itch_sales.json`, so repeated runs are fast and don't hammer itch.io.
