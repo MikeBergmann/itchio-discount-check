@@ -31,6 +31,10 @@ Options:
 - `--extra ID [ID ...]` also check other collections (e.g. someone else's) by ID
 - `--delay SECONDS` pause between requests, default 1.0
 - `--no-cache` ignore the cache and fetch everything again
+- `--no-images` don't show cover images in the terminal
+- `--mail` print a complete HTML email (covers embedded, plain-text fallback) instead of text; needs `MAIL_TO` and `MAIL_FROM`, prints nothing if there are no sales
+
+In WezTerm (`wezterm imgcat`) and kitty (`kitten icat`) the cover is shown above each result. This only happens when the output is a terminal, so pipes and redirects stay plain text. Covers are cached in `~/.cache/itch_covers`.
 
 Example output:
 
@@ -53,7 +57,7 @@ Notes:
 
 - For Gmail use an app password, not your normal password. Port 587 (STARTTLS) is the default; 465 is also supported.
 - The SMTP password is stored in plain text in `~/.msmtprc` (permissions `600`).
-- No email is sent when nothing is on sale.
+- The email is HTML with the cover images embedded, plus a plain-text part. No email is sent when nothing is on sale.
 - Errors from `discount.py` go to `error.log`, `msmtp` logs to `~/.msmtp.log`.
 - To change the schedule, edit the cron entry with `crontab -e`.
 - To test, run `./run.sh` once. The first run takes a while because of the delay between requests.

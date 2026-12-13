@@ -12,18 +12,39 @@ check_environment() {
   [ "$(id -u)" -ne 0 ] || { echo "Run as a normal user, not root." >&2; exit 1; }
 }
 
+# ask VAR "prompt" default: Enter keeps the default
+ask() {
+  local v
+  read -rp "$2${3:+ [$3]}: " v
+  printf -v "$1" %s "${v:-$3}"
+}
+
+# Same for secrets: no echo, the default is not displayed
+ask_secret() {
+  local v
+  read -rsp "$2${3:+ (Enter keeps current)}: " v
+  echo
+  printf -v "$1" %s "${v:-$3}"
+}
+
+# Value of a setting from the existing ~/.msmtprc (empty if none)
+msmtp_get() { sed -n "s/^$1 //p" "$HOME/.msmtprc" 2>/dev/null | head -n1 || true; }
+
+# Re-runs offer the previous values as defaults instead of wiping them.
 ask_config() {
-  read -rp  "Send results to (email): " MAIL_TO
-  read -rp  "SMTP host [smtp.gmail.com]: " SMTP_HOST
-  SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
-  read -rp  "SMTP port [587]: " SMTP_PORT
-  SMTP_PORT=${SMTP_PORT:-587}
-  read -rp  "SMTP user [$MAIL_TO]: " SMTP_USER
-  SMTP_USER=${SMTP_USER:-$MAIL_TO}
-  read -rsp "SMTP password (Gmail: app password): " SMTP_PASS
-  echo
-  read -rsp "itch.io API key: " ITCH_API_KEY
-  echo
+  [ ! -f "$DIR/.env" ] || . "$DIR/.env"  # ITCH_API_KEY, MAIL_TO
+  local host port user
+  host="$(msmtp_get host)"; port="$(msmtp_get port)"; user="$(msmtp_get user)"
+
+  ask        MAIL_TO       "Send results to (email)" "${MAIL_TO:-}"
+  ask        SMTP_HOST     "SMTP host" "${host:-smtp.gmail.com}"
+  ask        SMTP_PORT     "SMTP port" "${port:-587}"
+  ask        SMTP_USER     "SMTP user" "${user:-$MAIL_TO}"
+  ask_secret SMTP_PASS     "SMTP password (Gmail: app password)" "$(msmtp_get password)"
+  ask_secret ITCH_API_KEY  "itch.io API key" "${ITCH_API_KEY:-}"
+
+  [ -n "$MAIL_TO" ] && [ -n "$SMTP_PASS" ] && [ -n "$ITCH_API_KEY" ] \
+    || { echo "Recipient, SMTP password and API key are required." >&2; exit 1; }
 }
 
 install_packages() {
@@ -70,8 +91,8 @@ write_env_file() {
   chmod 600 "$DIR/.env"
 }
 
-# Wrapper that cron calls: runs discount.py and mails the output,
-# skipping the mail if nothing is on sale.
+# Wrapper that cron calls: runs discount.py --mail (HTML with embedded covers)
+# and sends it; discount.py prints nothing if there are no sales.
 write_run_script() {
   cat > "$DIR/run.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -79,13 +100,10 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -a; . "$DIR/.env"; set +a
 
-out="$("$DIR/.venv/bin/python" "$DIR/discount.py" 2>>"$DIR/error.log")" || exit 1
-case "$out" in Nothing*) exit 0;; esac
-
-{
-  printf 'To: %s\nFrom: %s\nSubject: itch.io sales\n' "$MAIL_TO" "$MAIL_FROM"
-  printf 'Content-Type: text/plain; charset=UTF-8\n\n%s\n' "$out"
-} | msmtp "$MAIL_TO"
+tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
+"$DIR/.venv/bin/python" "$DIR/discount.py" --mail >"$tmp" 2>>"$DIR/error.log" || exit 1
+[ -s "$tmp" ] || exit 0
+msmtp "$MAIL_TO" <"$tmp"
 EOF
   chmod 700 "$DIR/run.sh"
 }

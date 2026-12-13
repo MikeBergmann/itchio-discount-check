@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import html
 import json
+import mimetypes
 import os
+import shutil
+import subprocess
 import sys
 import time
+from email import policy
+from email.message import EmailMessage
+from email.utils import make_msgid
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +25,7 @@ JSON = dict[str, Any]
 API = "https://api.itch.io"
 CACHE = Path.home() / ".cache" / "itch_sales.json"
 CACHE_TTL = 3600  # seconds
+COVERS = Path.home() / ".cache" / "itch_covers"
 
 s = requests.Session()
 s.headers["User-Agent"] = "itch-sale-checker/0.1"
@@ -68,6 +77,70 @@ def save_cache(cache: dict[str, JSON]) -> None:
     tmp.replace(CACHE)
 
 
+def cover_file(url: str | None) -> Path | None:
+    """Downloads a cover into the cache and returns its path."""
+    if not url:
+        return None
+    name = hashlib.sha1(url.encode()).hexdigest()
+    if f := next(COVERS.glob(name + ".*"), None):
+        return f
+    try:
+        r = s.get(url, timeout=20)
+        r.raise_for_status()
+    except requests.RequestException as e:
+        print(f"! cover {url}: {e}", file=sys.stderr)
+        return None
+    ext = mimetypes.guess_extension(r.headers.get("content-type", "").split(";")[0]) or ".jpg"
+    COVERS.mkdir(parents=True, exist_ok=True)
+    f = COVERS / (name + ext)
+    f.write_bytes(r.content)
+    return f
+
+
+def image_viewer() -> list[str] | None:
+    """imgcat/icat command for the current terminal, if stdout is one."""
+    if not sys.stdout.isatty():
+        return None
+    if os.environ.get("TERM_PROGRAM") == "WezTerm" and shutil.which("wezterm"):
+        return ["wezterm", "imgcat", "--height", "8"]
+    if os.environ.get("KITTY_WINDOW_ID") and shutil.which("kitten"):
+        return ["kitten", "icat", "--align", "left"]
+    return None
+
+
+def fmt(h: JSON) -> str:
+    return (f"-{h['rate']}%  {h['title']}: {h['price']} (was {h['orig']}) "
+            f"until {h['end']}\n      [{h['cols']}] {h['url']}")
+
+
+def build_mail(hits: list[JSON], to: str, frm: str) -> EmailMessage:
+    msg = EmailMessage(policy=policy.default.clone(cte_type="7bit"))
+    msg["To"], msg["From"], msg["Subject"] = to, frm, "itch.io sales"
+    msg.set_content("\n".join(fmt(h) for h in hits))
+
+    rows, images = [], []
+    for h in hits:
+        img = ""
+        if h.get("img"):
+            cid = make_msgid()
+            images.append((cid, h["img"]))
+            img = f'<img src="cid:{cid[1:-1]}" width="157" alt="">'
+        e = {k: html.escape(str(v)) for k, v in h.items() if k != "img"}
+        rows.append(
+            f'<tr><td style="padding:6px">{img}</td><td style="padding:6px">'
+            f'<b>-{e["rate"]}%</b> <a href="{e["url"]}">{e["title"]}</a>: '
+            f'{e["price"]} (was {e["orig"]})<br>until {e["end"]}<br>'
+            f'<small>[{e["cols"]}]</small></td></tr>')
+    msg.add_alternative(f"<table>{''.join(rows)}</table>", subtype="html")
+
+    page = msg.get_body(("html",))
+    assert page is not None
+    for cid, path in images:
+        mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+        page.add_related(path.read_bytes(), *mime.split("/"), cid=cid)
+    return msg
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
@@ -75,6 +148,11 @@ def main() -> None:
                     help="Additional collection IDs (including other users')")
     ap.add_argument("--delay", type=float, default=1.0)
     ap.add_argument("--no-cache", action="store_true")
+    ap.add_argument("--no-images", action="store_true",
+                    help="no cover images in the terminal")
+    ap.add_argument("--mail", action="store_true",
+                    help="print a complete email instead of text; "
+                         "prints nothing if there are no sales")
     a = ap.parse_args()
 
     key = os.environ.get("ITCH_API_KEY")
@@ -86,12 +164,14 @@ def main() -> None:
         cols.setdefault(str(cid), f"Collection {cid}")
 
     games: dict[str, tuple[str, list[str]]] = {}
+    covers: dict[str, str | None] = {}
     for cid, title in cols.items():
         try:
             for g in collection_games(key, cid):
                 url = g.get("url")
                 if url:
                     games.setdefault(url, (g.get("title", url), []))[1].append(title)
+                    covers[url] = g.get("still_cover_url") or g.get("cover_url")
         except requests.HTTPError as e:
             print(f"! Collection {cid} ({title}): {e}", file=sys.stderr)
 
@@ -126,17 +206,34 @@ def main() -> None:
                     "end": sale.get("end_date", "?"),
                     "cols": ", ".join(in_cols),
                     "url": url,
+                    "cover": covers.get(url) or data.get("cover_image"),
                 })
     finally:
         save_cache(cache)
 
     hits.sort(key=lambda h: -(h["rate"] or 0))
     if not hits:
-        print("Nothing on sale right now.")
+        if not a.mail:
+            print("Nothing on sale right now.")
         return
+
+    viewer = None if a.no_images or a.mail else image_viewer()
+    if a.mail or viewer:
+        for h in hits:
+            h["img"] = cover_file(h["cover"])
+
+    if a.mail:
+        to, frm = os.environ.get("MAIL_TO"), os.environ.get("MAIL_FROM")
+        if not (to and frm):
+            sys.exit("Please set MAIL_TO and MAIL_FROM.")
+        sys.stdout.buffer.write(build_mail(hits, to, frm).as_bytes())
+        return
+
     for h in hits:
-        print(f"-{h['rate']}%  {h['title']}: {h['price']} (was {h['orig']}) "
-              f"until {h['end']}\n      [{h['cols']}] {h['url']}")
+        if viewer and h["img"]:
+            sys.stdout.flush()
+            subprocess.run([*viewer, str(h["img"])], check=False)
+        print(fmt(h))
 
 
 if __name__ == "__main__":
