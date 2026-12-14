@@ -34,11 +34,22 @@ Options:
 - `--no-images` don't show cover images in the terminal
 - `--mail` print a complete HTML email (covers embedded, plain-text fallback) instead of text; needs `MAIL_TO` and `MAIL_FROM`, prints nothing if there are no sales
 
-In WezTerm (`wezterm imgcat`) and kitty (`kitten icat`) the cover is shown above each result. This only happens when the output is a terminal, so pipes and redirects stay plain text. Covers are cached in `~/.cache/itch_covers`.
+In an terminal the game covers are shown above each discount, pipes and redirects stay plain text.
+
+For WezTerm I use the built-in `wezterm imgcat`, nothing extra to install. This works on Windows, too. See: https://github.com/wezterm/wezterm
+For all other terminals I use [`chafa`](https://hpjansson.dk/chafa/) if available (`sudo apt install chafa`). Chafa picks the best format the terminal supports (e.g., kitty, iTerm2, Sixel, or character art).
 
 Example output:
 
 ```
+    ▖  ▃▄▄▂
+    ▋▗█████▚▁
+   ▃█▞█▄▊██╸▌
+  ▕▍█▚▟███▅╹
+   ▜▊▟███▆▂
+    ▅▀██▟▘▀▘
+    ▕▆█▀█▊▁
+     ▔▀ ▝▀▀
 -50%  Some Game: $4.99 (was $9.99) until 2026-12-31 07:01:00
       [My Collection] https://someone.itch.io/some-game
 ```

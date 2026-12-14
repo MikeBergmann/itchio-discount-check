@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from dataclasses import dataclass
 from email import policy
 from email.message import EmailMessage
 from email.utils import make_msgid
@@ -20,19 +22,32 @@ from typing import Any
 
 import requests
 
-JSON = dict[str, Any]
+type JSON = dict[str, Any]
 
 API = "https://api.itch.io"
 CACHE = Path.home() / ".cache" / "itch_sales.json"
 CACHE_TTL = 3600  # seconds
 COVERS = Path.home() / ".cache" / "itch_covers"
 
-s = requests.Session()
-s.headers["User-Agent"] = "itch-sale-checker/0.1"
+session = requests.Session()
+session.headers["User-Agent"] = "itch-sale-checker/0.1"
+
+
+@dataclass
+class Hit:
+    title: str
+    price: str
+    orig: str
+    rate: int
+    end: str
+    cols: str
+    url: str
+    cover: str | None
+    img: Path | None = None
 
 
 def api_get(path: str, key: str, **params: Any) -> JSON:
-    r = s.get(f"{API}{path}", params=params,
+    r = session.get(f"{API}{path}", params=params,
               headers={"Authorization": f"Bearer {key}"}, timeout=20)
     r.raise_for_status()
     return r.json()
@@ -42,23 +57,23 @@ def my_collections(key: str) -> list[JSON]:
     return api_get("/profile/collections", key).get("collections", [])
 
 
-def collection_games(key: str, cid: str) -> list[JSON]:
-    games: list[JSON] = []
+def collection_games(key: str, cid: str) -> Iterator[JSON]:
+    """page by page, so games from earlier pages do not get lost in a later error"""
     page = 1
     while True:
         d = api_get(f"/collections/{cid}/collection-games", key, page=page)
         items = d.get("collection_games", [])
         if not items:
-            return games
-        games += [i["game"] for i in items if i.get("game")]
+            return
+        yield from (i["game"] for i in items if i.get("game"))
         page += 1
 
 
 def fetch_data_json(url: str) -> JSON:
-    r = s.get(url.rstrip("/") + "/data.json", timeout=20)
+    r = session.get(url.rstrip("/") + "/data.json", timeout=20)
     if r.status_code == 429:
         time.sleep(10)
-        r = s.get(url.rstrip("/") + "/data.json", timeout=20)
+        r = session.get(url.rstrip("/") + "/data.json", timeout=20)
     r.raise_for_status()
     return r.json()
 
@@ -81,11 +96,11 @@ def cover_file(url: str | None) -> Path | None:
     """Downloads a cover into the cache and returns its path."""
     if not url:
         return None
-    name = hashlib.sha1(url.encode()).hexdigest()
+    name = hashlib.sha1(url.encode(), usedforsecurity=False).hexdigest()
     if f := next(COVERS.glob(name + ".*"), None):
         return f
     try:
-        r = s.get(url, timeout=20)
+        r = session.get(url, timeout=20)
         r.raise_for_status()
     except requests.RequestException as e:
         print(f"! cover {url}: {e}", file=sys.stderr)
@@ -103,17 +118,17 @@ def image_viewer() -> list[str] | None:
         return None
     if os.environ.get("TERM_PROGRAM") == "WezTerm" and shutil.which("wezterm"):
         return ["wezterm", "imgcat", "--height", "8"]
-    if os.environ.get("KITTY_WINDOW_ID") and shutil.which("kitten"):
-        return ["kitten", "icat", "--align", "left"]
+    if shutil.which("chafa"):
+        return ["chafa", "--size", "x8"]
     return None
 
 
-def fmt(h: JSON) -> str:
-    return (f"-{h['rate']}%  {h['title']}: {h['price']} (was {h['orig']}) "
-            f"until {h['end']}\n      [{h['cols']}] {h['url']}")
+def fmt(h: Hit) -> str:
+    return (f"-{h.rate}%  {h.title}: {h.price} (was {h.orig}) "
+            f"until {h.end}\n      [{h.cols}] {h.url}")
 
 
-def build_mail(hits: list[JSON], to: str, frm: str) -> EmailMessage:
+def build_mail(hits: list[Hit], to: str, frm: str) -> EmailMessage:
     msg = EmailMessage(policy=policy.default.clone(cte_type="7bit"))
     msg["To"], msg["From"], msg["Subject"] = to, frm, "itch.io sales"
     msg.set_content("\n".join(fmt(h) for h in hits))
@@ -121,20 +136,21 @@ def build_mail(hits: list[JSON], to: str, frm: str) -> EmailMessage:
     rows, images = [], []
     for h in hits:
         img = ""
-        if h.get("img"):
+        if h.img:
             cid = make_msgid()
-            images.append((cid, h["img"]))
+            images.append((cid, h.img))
             img = f'<img src="cid:{cid[1:-1]}" width="157" alt="">'
-        e = {k: html.escape(str(v)) for k, v in h.items() if k != "img"}
+        esc = html.escape
         rows.append(
             f'<tr><td style="padding:6px">{img}</td><td style="padding:6px">'
-            f'<b>-{e["rate"]}%</b> <a href="{e["url"]}">{e["title"]}</a>: '
-            f'{e["price"]} (was {e["orig"]})<br>until {e["end"]}<br>'
-            f'<small>[{e["cols"]}]</small></td></tr>')
+            f'<b>-{h.rate}%</b> <a href="{esc(h.url)}">{esc(h.title)}</a>: '
+            f'{esc(h.price)} (was {esc(h.orig)})<br>until {esc(h.end)}<br>'
+            f'<small>[{esc(h.cols)}]</small></td></tr>')
     msg.add_alternative(f"<table>{''.join(rows)}</table>", subtype="html")
 
     page = msg.get_body(("html",))
-    assert page is not None
+    if page is None:
+        raise RuntimeError("HTML body missing")
     for cid, path in images:
         mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
         page.add_related(path.read_bytes(), *mime.split("/"), cid=cid)
@@ -157,7 +173,7 @@ def main() -> None:
 
     key = os.environ.get("ITCH_API_KEY")
     if not key:
-        sys.exit("Please set ITCH_API_KEY.")
+        ap.error("Please set ITCH_API_KEY.")
 
     cols = {str(c["id"]): c["title"] for c in my_collections(key)}
     for cid in a.extra:
@@ -179,7 +195,7 @@ def main() -> None:
 
     cache: dict[str, JSON] = {} if a.no_cache else load_cache()
     now = time.time()
-    hits: list[JSON] = []
+    hits: list[Hit] = []
 
     try:
         for i, (url, (title, in_cols)) in enumerate(sorted(games.items()), 1):
@@ -198,20 +214,20 @@ def main() -> None:
                 time.sleep(a.delay)
             sale = data.get("sale")
             if sale and (sale.get("rate") or 0) > 0:
-                hits.append({
-                    "title": data.get("title", title),
-                    "price": data.get("price", "?"),
-                    "orig": data.get("original_price", "?"),
-                    "rate": sale.get("rate"),
-                    "end": sale.get("end_date", "?"),
-                    "cols": ", ".join(in_cols),
-                    "url": url,
-                    "cover": covers.get(url) or data.get("cover_image"),
-                })
+                hits.append(Hit(
+                    title=data.get("title", title),
+                    price=data.get("price", "?"),
+                    orig=data.get("original_price", "?"),
+                    rate=sale["rate"],
+                    end=sale.get("end_date", "?"),
+                    cols=", ".join(in_cols),
+                    url=url,
+                    cover=covers.get(url) or data.get("cover_image"),
+                ))
     finally:
         save_cache(cache)
 
-    hits.sort(key=lambda h: -(h["rate"] or 0))
+    hits.sort(key=lambda h: -h.rate)
     if not hits:
         if not a.mail:
             print("Nothing on sale right now.")
@@ -220,7 +236,7 @@ def main() -> None:
     viewer = None if a.no_images or a.mail else image_viewer()
     if a.mail or viewer:
         for h in hits:
-            h["img"] = cover_file(h["cover"])
+            h.img = cover_file(h.cover)
 
     if a.mail:
         to, frm = os.environ.get("MAIL_TO"), os.environ.get("MAIL_FROM")
@@ -230,9 +246,9 @@ def main() -> None:
         return
 
     for h in hits:
-        if viewer and h["img"]:
+        if viewer and h.img:
             sys.stdout.flush()
-            subprocess.run([*viewer, str(h["img"])], check=False)
+            subprocess.run([*viewer, str(h.img)], check=False)
         print(fmt(h))
 
 
