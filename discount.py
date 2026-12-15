@@ -27,6 +27,7 @@ type JSON = dict[str, Any]
 API = "https://api.itch.io"
 CACHE = Path.home() / ".cache" / "itch_sales.json"
 CACHE_TTL = 3600  # seconds
+STATE = Path.home() / ".cache" / "itch_last_mail.json"
 COVERS = Path.home() / ".cache" / "itch_covers"
 
 session = requests.Session()
@@ -157,6 +158,20 @@ def build_mail(hits: list[Hit], to: str, frm: str) -> EmailMessage:
     return msg
 
 
+def unchanged_since_last_run(hits: list[Hit]) -> bool:
+    """Compares the sales with the previous run and stores the new state."""
+    state = sorted([h.url, h.rate, h.price, h.end] for h in hits)
+    try:
+        same = json.loads(STATE.read_text()) == state
+    except (OSError, ValueError):
+        same = False
+    # limitation: state is saved before the mail is sent; a failed delivery
+    # is not retried until the sales change again.
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state))
+    return same
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
@@ -169,6 +184,9 @@ def main() -> None:
     ap.add_argument("--mail", action="store_true",
                     help="print a complete email instead of text; "
                          "prints nothing if there are no sales")
+    ap.add_argument("--only-changed", action="store_true",
+                    help="print nothing if the sales are unchanged since "
+                         "the previous --only-changed run")
     a = ap.parse_args()
 
     key = os.environ.get("ITCH_API_KEY")
@@ -228,6 +246,8 @@ def main() -> None:
         save_cache(cache)
 
     hits.sort(key=lambda h: -h.rate)
+    if a.only_changed and unchanged_since_last_run(hits):
+        return
     if not hits:
         if not a.mail:
             print("Nothing on sale right now.")

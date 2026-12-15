@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Sets up discount.py on a Raspberry Pi (Raspberry Pi OS / Debian):
-# venv + msmtp + wrapper script + cron job (Mon & Thu, 08:00).
+# venv + msmtp + wrapper script + cron job (daily, 08:00).
 # Usage: bash setup_pi.sh   (run as your normal user, not root; needs sudo for apt)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CRON_SCHEDULE="0 8 * * 1,4"
+CRON_SCHEDULE="0 8 * * *"
 
 check_environment() {
   [ -f "$DIR/discount.py" ] || { echo "discount.py not found next to this script." >&2; exit 1; }
@@ -53,9 +53,24 @@ install_packages() {
   sudo apt-get install -y python3-venv msmtp ca-certificates
 }
 
+# First interpreter that is Python 3.12+ (override with PYTHON=/path/to/python)
+find_python() {
+  local c
+  for c in "${PYTHON:-}" python3.13 python3.12 python python3; do
+    [ -n "$c" ] && command -v "$c" >/dev/null || continue
+    if "$c" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+      command -v "$c"; return
+    fi
+  done
+  echo "discount.py needs Python 3.12+; none found. Install one (e.g. pyenv) or set PYTHON=/path/to/python." >&2
+  exit 1
+}
+
 create_venv() {
   echo "Creating venv..."
-  python3 -m venv "$DIR/.venv"
+  local py
+  py="$(find_python)"
+  "$py" -m venv --clear "$DIR/.venv"
   "$DIR/.venv/bin/pip" install -q requests
 }
 
@@ -92,7 +107,8 @@ write_env_file() {
 }
 
 # Wrapper that cron calls: runs discount.py --mail (HTML with embedded covers)
-# and sends it; discount.py prints nothing if there are no sales.
+# and sends it; discount.py prints nothing if there are no sales or they are
+# unchanged since the previous run (--only-changed).
 write_run_script() {
   cat > "$DIR/run.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -101,7 +117,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -a; . "$DIR/.env"; set +a
 
 tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
-"$DIR/.venv/bin/python" "$DIR/discount.py" --mail >"$tmp" 2>>"$DIR/error.log" || exit 1
+"$DIR/.venv/bin/python" "$DIR/discount.py" --mail --only-changed >"$tmp" 2>>"$DIR/error.log" || exit 1
 [ -s "$tmp" ] || exit 0
 msmtp "$MAIL_TO" <"$tmp"
 EOF
@@ -119,7 +135,7 @@ offer_test_run() {
   local answer
   read -rp "Run once now to test (can take a while on the first run)? [y/N] " answer
   if [[ "$answer" =~ ^[Yy]$ ]]; then
-    "$DIR/run.sh" && echo "Finished. Check your inbox (nothing is sent if there are no sales). Errors: $DIR/error.log"
+    "$DIR/run.sh" && echo "Finished. Check your inbox (nothing is sent if there are no sales or nothing changed). Errors: $DIR/error.log"
   fi
 }
 

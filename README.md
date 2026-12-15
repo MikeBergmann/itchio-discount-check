@@ -6,6 +6,18 @@ It pulls the games from my collections via the itch.io API, then looks at each g
 
 ## Setup
 
+Requires **Python 3.12 or newer**
+
+To update Python if `sudo apt install python3.12 python3.12-venv` is not working:
+
+```
+# pyenv (any distro)
+curl https://pyenv.run | bash # then add pyenv to your shell as it prints
+pyenv install 3.12 && pyenv global 3.12
+```
+
+Then install the dependency:
+
 ```
 pip install requests
 ```
@@ -33,6 +45,7 @@ Options:
 - `--no-cache` ignore the cache and fetch everything again
 - `--no-images` don't show cover images in the terminal
 - `--mail` print a complete HTML email (covers embedded, plain-text fallback) instead of text; needs `MAIL_TO` and `MAIL_FROM`, prints nothing if there are no sales
+- `--only-changed` print nothing if the sales are unchanged since the previous `--only-changed` run (state in `~/.cache/itch_last_mail.json`); meant for daily cron jobs
 
 In an terminal the game covers are shown above each discount, pipes and redirects stay plain text.
 
@@ -56,7 +69,7 @@ Example output:
 
 ## Email on a Raspberry Pi
 
-`setup_pi.sh` sets up a twice-weekly email (Monday and Thursday, 08:00) on a Raspberry Pi or other Debian-based machine.
+`setup_pi.sh` sets up a daily check (08:00) on a Raspberry Pi or other Debian-based machine. An email is only sent when the sales changed since the previous run.
 
 ```
 bash setup_pi.sh
@@ -68,10 +81,11 @@ Notes:
 
 - For Gmail use an app password, not your normal password. Port 587 (STARTTLS) is the default; 465 is also supported.
 - The SMTP password is stored in plain text in `~/.msmtprc` (permissions `600`).
-- The email is HTML with the cover images embedded, plus a plain-text part. No email is sent when nothing is on sale.
+- The email is HTML with the cover images embedded, plus a plain-text part. No email is sent when nothing is on sale or the sales are unchanged.
 - Errors from `discount.py` go to `error.log`, `msmtp` logs to `~/.msmtp.log`.
 - To change the schedule, edit the cron entry with `crontab -e`.
 - To test, run `./run.sh` once. The first run takes a while because of the delay between requests.
+- The installer builds `.venv` with the first Python 3.12+ it finds. To pick one explicitly: `PYTHON=/path/to/python bash setup_pi.sh`. Re-running rebuilds `.venv`.
 
 ## Notes
 
