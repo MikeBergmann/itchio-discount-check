@@ -2,5 +2,6 @@
 name = "itchio-discount-check"
 version = "0.1.0"
 description = "Shows discounted games from your itch.io collections."
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = ["requests"]
